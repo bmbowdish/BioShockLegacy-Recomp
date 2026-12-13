@@ -1,0 +1,7 @@
+{
+  "name": "BioShockLegacy-Recomp",
+  "target": "win32",
+  "game_folder": "BioShock Remastered",
+  "game_file": "Build/Final/BioshockHD.exe",
+  "env_prefix": "BIOSHOCKLEGACY"
+}
