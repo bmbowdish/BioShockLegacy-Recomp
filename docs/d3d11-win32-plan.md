@@ -210,6 +210,31 @@ confirm, not a count):
 
 The UCRT the DLLs import is already in the runtime (`win32/runtime/crt.c`).
 
+**First translation with the game (2026-12-13): it translates, compiles and links.** The three DLLs BioShock needs
+are staged as links in `build/dxmt-win32-modules` and listed in the Makefile as
+`MODULES = winemetal.dll@0x6b700000 dxgi.dll@0x6f400000 d3d11.dll@0x6a540000`, each at its own image base, so no
+relocations are applied. Their bases don't overlap each other or the game's image (0x10900000–0x12494000).
+
+| DLL | Functions | Exports | Imports | Instructions not translated |
+|---|---|---|---|---|
+| `winemetal.dll` | 185 | 145 | 28 | none |
+| `dxgi.dll` | 8,128 | 5 | 168 | `rdseed` ×4, `rdrand` ×1, plus data read as code (`in`, `aam`, `outsd`, stray `push`/`pop`/`mov`) |
+| `d3d11.dll` | 14,880 | 4 | 305 | `rdseed` ×4, `rdrand` ×1, `fnstenv` ×2, `fldenv` ×1, plus data read as code (`insb`, `in`, `les`, stray `push`) |
+
+- `rdrand`/`rdseed` are probably the C++ library's `std::random_device`, which uses them only when CPUID reports
+  them. Confirm the runtime doesn't report them.
+- `fnstenv`/`fldenv` save and restore the x87 environment, probably MinGW's `fegetenv`/`fesetenv`, which could run.
+  Find their callers; if they're reachable, add them to the translator.
+- The game's executable translates as before (106,577 functions); it now references 732 of its 908 imports, its
+  `d3d11.dll` import going to the translated DLL instead of the runtime.
+- Generated C: about 330 MB (`modgen/`); `build/libmodules.a` is 600 MB, and the binary grew from 103 MB to 168 MB.
+- **The app can't start with this build yet**: the runtime reads startup DLLs only from the game's folder
+  (`load_module` in `win32/runtime/rt32.c`), and these aren't there. The next framework change is to look in the
+  app's Resources too (the on-demand loader already does), and to bundle the DLLs there.
+- On a fresh framework checkout, the first parallel build can fail before third-party submodules are fetched
+  (`windows.h` from DXVK, `ir/ir.h` from dxbc-spirv). Fetching them first (`git submodule update --init --recursive
+  third_party/dxbc-spirv`, `third_party/spirv-cross`) avoids it; worth fixing in the framework's rules.
+
 ### The steps for the chosen design (replacing steps 1–3 below)
 1. **Build DXMT's 32-bit Windows DLLs** (framework, `dxmt/dxmt.mk`): a `dxmt-win32` target with
    `build-win32.txt`, staging `d3d11.dll`, `dxgi.dll`, `d3d10core.dll` and `winemetal.dll` (the PE side).

@@ -3,6 +3,7 @@ build/
 build-*/
 export/
 gen*/
+modgen/
 orig.exe
 orig_*.dll
 orig.bin
