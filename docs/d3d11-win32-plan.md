@@ -235,17 +235,140 @@ relocations are applied. Their bases don't overlap each other or the game's imag
   (`windows.h` from DXVK, `ir/ir.h` from dxbc-spirv). Fetching them first (`git submodule update --init --recursive
   third_party/dxbc-spirv`, `third_party/spirv-cross`) avoids it; worth fixing in the framework's rules.
 
+**First test run (2026-12-13), with the framework's Resources loader (`dea4825`):** the three DLLs load from the
+app's Resources at their bases, with no relocations. Then, in under a second:
+1. `winemetal.dll`'s DllMain returns 0 (FALSE). The likely cause is winecrt0's setup failing: it asks
+   `NtQueryVirtualMemory` for the `MemoryWineUnixFuncs` handle, which the runtime doesn't answer yet. Its CRT's
+   `_execute_onexit_table` (UCRT) is also missing and falls through to a do-nothing stub.
+2. `dxgi.dll` calls `DuplicateHandle`, which the runtime doesn't have, gets 0, and calls `abort()` (from
+   `0x6f4375da`).
+
+So the next work is the start of step 3: `DuplicateHandle` and `_execute_onexit_table` in the runtime, then the
+unix-call setup (`NtQueryVirtualMemory` → a handle, and `__wine_unix_call_dispatcher`).
+
+**The bridge (2026-12-13).** How it's built, and what each test run showed:
+
+- **How winemetal.dll connects** (from its disassembly): `DllMain` calls winecrt0's `__wine_init_unix_call`, which
+  does `GetModuleHandleW(L"ntdll.dll")`, then `GetProcAddress(ntdll, "__wine_unix_call_dispatcher")`. That is a
+  *data* export: a cell holding the dispatcher's address, which it copies. Then it calls `NtQueryVirtualMemory(-1,
+  image base, 1000 = MemoryWineUnixFuncs, &__wine_unixlib_handle, 8, NULL)`. Each call is then
+  `dispatcher(handle as 2 dwords, code, params)`, stdcall with 4 stack slots. The Mac side never calls back.
+- **Runtime side** (`win32/runtime/winemetal32.c`, compiled only with `D3D11_BACKEND = dxmt`): the dispatcher and
+  `NtQueryVirtualMemory` shims; a data-export hook in `GetProcAddress` (`rt_data_export`, weak, so nothing for other
+  games); and an optional-DLL hook (`rt_optional_dll`, weak) so `GetModuleHandle("ntdll.dll")` gets a handle in this
+  build only. It loads `winemetal.dylib` from the app's Frameworks, sets its guest base, and indexes its 32-bit
+  table. `win32.mk` builds the dylib (`dxmt/dxmt.mk`, LLVM 15 the first time) and bundles it.
+- **Pointers need no conversion.** DXMT patch 0002 (`dxmt/patches/`) makes the upper half the 32-bit side writes into
+  a `WMTMemoryPointer` a constant, `WMT_ACCESSIBLE_HIGH_PART` (0, as under Wine, by default). The 32-bit DLLs are
+  built with `-DWMT_ACCESSIBLE_HIGH_PART=0x100` (= `GUEST_BASE >> 32`), so every pointer they pass is already the
+  host address of the guest memory. Confirmed in the code: `MTLDevice_newBuffer` stores `$0x100`.
+- **The shader compiler's 9 calls are the exception** (`SM50Initialize`, `SM50Compile`, the geometry and
+  tessellation variants, `SM50GetArgumentsInfo`...): Wine's 32-bit table has `thunk32_` entries for them, which widen
+  32-bit addresses, and the native build left that table out. Patch 0002 also builds `__wine_unix_call_wow64_funcs`
+  natively, with `UInt32ToPtr` adding `__wine_unix_call_wow64_base` (set to `GUEST_BASE` by the runtime; 0 still maps
+  to NULL). The other 124 entries are the same functions in both tables.
+- **Not bridged yet: GPU-signaled Windows events.** The native build makes `MTLSharedEvent_setWin32EventAtValue` and
+  the listener calls do nothing. DXMT only uses them for `ID3D11DeviceContext3::Flush1` with an event and
+  `ID3D11Fence::SetEventOnCompletion` (D3D11.3/11.4). BioShock is a D3D11.0 game, so this can probably wait; if
+  something waits forever on an event, look here first.
+- Runtime additions on the way: `DuplicateHandle` (current-thread pseudo-handle only, for winpthreads'
+  `pthread_self`; the duplicate is signaled when the thread ends), `GetThreadPriority`, and the UCRT's
+  `_execute_onexit_table`, `__acrt_iob_func`, `mbrtowc`, `wcrtomb`, `wctype` and `iswctype` (C locale).
+
+Test runs (20 seconds each, capped):
+1. After `DuplicateHandle`: dxgi got past it, then hit `GetThreadPriority`. The lax stub doesn't pop stdcall
+   arguments, so a register came back from the wrong stack slot and it jumped into dxgi's `.bss`. `winemetal.dll`'s
+   `DllMain` still returned 0, because `ntdll` wasn't a DLL the runtime gives a handle for.
+2. With those fixed: **`winemetal.dll`, `dxgi.dll` and `d3d11.dll` all initialize (`DllMain` → 1)**, so the
+   unix-call setup works. Missing UCRT functions showed up (`__acrt_iob_func`, `wcrtomb`, `mbrtowc`, `wctype`; cdecl,
+   so the lax stubs did no harm). Then the game's own startup jumped to `0x111c3e18`, which wasn't translated: a C
+   initializer in the CRT's `__xi` table (`0x117f475c`) with only one `int3` before it. It's now in the project's
+   `funcs.txt`. A scan of all 845,667 relocated pointers found no other untranslated function in that position.
+3. The game's CRT fast-failed (`__fastfail(7)` at `0x111c3b93`): its thread-safe-statics setup gives up unless
+   `GetModuleHandleW(L"kernel32.dll")` returns a handle. The runtime only gives one with `RT_F_SYSTEM_DLL_HANDLES`,
+   now set in `src/game.c` for that reason. (The runtime's backtrace scan didn't reach past `__scrt_fastfail`'s
+   0x320-byte CONTEXT record on the stack; lldb on `cpu_int`, reading the guest stack at `GUEST_BASE + ebp + 4`,
+   found the caller.)
+4. **The game's own code runs**: Steam initializes (Steam Cloud detected) and "Main Game Thread" starts. It stopped at
+   the game's imports the runtime lacked. A comparison of every import against the runtime's real shims found 380:
+   171 CRT (about 110 of them MSVCP140's iostream and locale classes), 65 FMOD Ex, 52 user32, 19 kernel32, 17 Bink,
+   16 crypt32, 11 gdi32, and a few others.
+   - **MSVCP140 is now translated as a module**: Wine's `msvcp140.dll` (LGPL, from the Wine toolchain already in
+     `build/toolchains/wine`), at `0x6c000000` (its own base is inside the game's image). That follows the
+     framework's MSVCP90 pattern for BLR Classic and swaps about 110 hand-written C++ methods for about 55 C-level
+     imports. It translated cleanly: 1,546 functions, 1,483 exports, nothing unsupported.
+   - Runtime batch 4: kernel32 (SRW locks and condition variables on one guest word each, `InitOnceExecuteOnce`,
+     `CreateEventExW`, `WaitForSingleObjectEx`, the `Ex` file and locale functions...), user32 (registered messages,
+     `EnumDisplayMonitors`, `GetKeyNameTextW`, `MoveWindow`; raw input fails, so the game falls back to messages or
+     DirectInput), the CRT C functions (time, stdio, multibyte, math, `__std_exception_*`), advapi32 hashing and
+     random bytes on CommonCrypto, UUIDs, AMD AGS (initializing fails: not an AMD driver), and correct-signature
+     failing stand-ins for crypt32, D3DKMT and the WSA event functions. FMOD and Bink are still missing; the plan
+     is still to translate the game's own DLLs.
+5. Wine's msvcp140 writes the name of each `_Lockit` section into its `DebugInfo`. The runtime sets `DebugInfo` to -1
+   (Windows 8+), so the write landed at `0x17`. **New opt-in flag `RT_F2_CS_DEBUG_INFO`** gives each section a
+   zeroed debug block, as Windows 7 and Wine do; BioShock sets it, and no other game's behavior changes.
+6. **DXMT creates the D3D11 device through the bridge.** Its log: `Maximum supported feature level:
+   D3D_FEATURE_LEVEL_11_1`. Then `dispatch_data_create` crashed on `0x6a883040`, a guest address with no guest base:
+   DXMT's built-in Metal library, embedded in `d3d11.dll`, passed to `newLibrary` as a plain `uint64_t`. My
+   earlier check only covered the parameter structs. Five places on the 32-bit side pass guest memory as an integer
+   (`MTLDevice::newLibrary`, `MakeDispatchData(void *)`, `NSString_getCString`, `MTLLibrary_newFunction`,
+   `MTLCommandBuffer_renderCommandEncoder`); patch 0002 now widens them with `WMTAccessiblePointer`. The Windows
+   event handle passed the same way (`MTLSharedEvent_setWin32EventAtValue`) is left as it is.
+7. The game throws a C++ exception during startup, so the game is now translated with `CXX_EH = 1` and sets
+   `RT_F_CXX_EH`. With `RT_TRACE_EH=1` the exception showed the next problem: `Can't find
+   'ini:Engine.Engine.GameEngine' in configuration file`.
+8. On first run the game writes `Bioshock.ini` (from `Default.ini`) into `Documents\BioshockHD\Bioshock`. It makes
+   that folder one level at a time from `C:\Users`, and `C:\Users\Player` mapped to `/Users/Player` (permission
+   denied), so it gave up. **New opt-in flag `RT_F2_FOLDERS_ABOVE_EXIST`**: `CreateDirectoryA/W` on a folder above
+   the save or game folder fails with `ERROR_ALREADY_EXISTS`, as the CRT's `_wmkdir` already did. (Also new:
+   `RT_TRACE_FILES` logs `CreateDirectory`.)
+9. **FMOD Ex and Bink 2 are translated as modules** from the game's own folder (`fmodex.dll` at `0x6d000000`: 5,973
+   functions; `bink2w32.dll` at `0x6d400000`: 609), with the waveOut, waveIn and ACM functions they import
+   reporting no devices, so FMOD picks DirectSound. Audio now initializes (`[dsound]` buffers are created).
+10. The game creates its 1920x1080 viewport window and calls `CreateSwapChain`. DXMT refused it as cross-process:
+    `GetProcessId(GetCurrentProcess())` returned a fixed 1000 while the window's owner was `GetCurrentProcessId`'s
+    `0x10`. **New opt-in flag `RT_F2_OWN_PROCESS_ID`** makes them agree.
+11. The swap chain is created. The next stop: the game compiles a few HLSL shaders from source at startup
+    (`D3DCompile`, `vs_4_0`), and the runtime's stub fails, which the game doesn't handle. **Wine's
+    `d3dcompiler_43.dll` is now translated as a module**, with the `wined3d.dll` it takes vkd3d-shader from (there's
+    no native vkd3d build here). For the hitch goal, these compiles are a candidate for a build-time cache keyed by
+    the source's hash.
+12. Wine 8's vkd3d-shader is 1.9, and it rejected the game's first shader: `Method 'Sample' is not defined on type
+    'Texture2D<float4>'`. The source holds a vertex and a pixel shader, and 1.9 checks the pixel shader's `Sample`
+    while compiling `VSMain` as `vs_4_0`. vkd3d 1.19 (WineHQ's current release, built natively in
+    `build/vkd3d-build`; it needs Homebrew's bison 3) compiles all six of the game's built-in entry points
+    (`VSMain`/`PSMain`, `...ColorFill`, `...BitmapFill`). **wined3d.dll is no longer translated**: the seven
+    `vkd3d_shader_*` functions Wine's d3dcompiler imports from it now run on the native library
+    (`framework/win32/runtime/vkd3d32.c`, opt-in with `HLSL_COMPILER = vkd3d`), converting the structures between
+    the 32-bit and 64-bit layouts, include callbacks included. The game's other shaders come precompiled from
+    `ShaderCache.pcs11`; it reflects them with `D3DReflect` (Wine's, translated).
+    Also new: `--table-memory-bounds` (translator, opt-in): GCC hoists a switch's bound check above the prologue
+    and compares memory, which the jump-table search didn't follow, leaving three cases of a vkd3d function as
+    unknown jump targets. And `RT_GUEST_WINEDEBUG` hands `WINEDEBUG` to the Wine modules' debug channels.
+13. DXMT's 32-bit `WMTMemoryPointer::set(NULL)` still wrote the high half, so the Mac side saw `0x10000000000`
+    and Metal asserted (`storageModePrivate incompatible with ...WithBytes`). Patch 0002 now keeps NULL as NULL.
+14. Bink 2's decoder takes its SSE3/SSSE3 path. The translator now handles `addsubps`, `addsubpd`, `pmaddubsw`, and
+    the SSE4.1 `pmaxud`, `pmaxuw` and `pmovzxbd` the game's exe contains (fixed templates in `sse_packed.py`).
+15. The game asked for `SteamUser020`, which has no slot table, and the runtime's version fallback picked
+    `SteamUserStats013` (a prefix match), so `GetSteamID` ran the wrong method. The family match now needs the rest
+    of the version to be digits; `SteamUser020` uses `SteamUser023`'s table (the same slots for every 020 method,
+    except that 023's `GetAuthSessionTicket` takes one more argument). This changes what any game asking for an
+    untabled `SteamUser` version gets: before, it was the wrong interface.
+16. **The game no longer crashes**: after 40 seconds it is still running, with Bink, the renderer and its job
+    threads alive. A thread dump (`RT_SHOT_DIR`/`threads.req`) shows DXMT's present thread waiting in
+    `-[CAMetalLayer nextDrawable]`, with the Mac's screen locked at the time; that is expected without a live
+    display. Next: a run with the screen unlocked, to see whether it renders (`RT_SHOT_AT` also needs Screen
+    Recording permission for the app).
+
 ### The steps for the chosen design (replacing steps 1–3 below)
 1. **Build DXMT's 32-bit Windows DLLs** (framework, `dxmt/dxmt.mk`): a `dxmt-win32` target with
    `build-win32.txt`, staging `d3d11.dll`, `dxgi.dll`, `d3d10core.dll` and `winemetal.dll` (the PE side).
 2. **Translate them with the game** (`MODULES`): the win32 target already translates DLLs a game ships. Here they
    come from the DXMT build, not the game folder. The Wine-specific imports they make (`ntdll`'s unix-call
    dispatcher and whatever else the PE side uses from Wine) need runtime entries.
-3. **The `winemetal` bridge** (framework, `win32/runtime`, opt-in `D3D11_BACKEND = dxmt`): the unix-call dispatcher
-   takes a call number and a guest parameter block, converts each `WMTMemoryPointer` field from a guest address
-   to a host pointer (and host pointers coming back, which on `__i386__` should only be `NULL` for private storage:
-   verify), and calls the native function in `winemetal.dylib`. The conversions can be generated from the parameter
-   structures in `winemetal.h`, since the pointer type marks every field that needs one.
+3. **The `winemetal` bridge** (framework, `win32/runtime/winemetal32.c`, opt-in `D3D11_BACKEND = dxmt`): built.
+   The unix-call dispatcher takes a call number and a guest parameter block and calls the matching native function
+   in `winemetal.dylib`'s 32-bit table. With DXMT patch 0002, no field needs converting (see "The bridge" above).
 4. **Swap chains and windows:** the PE side asks the Metal layer for a layer for its `HWND`. Give it the Cocoa
    window behind the guest's `HWND` (`cocoa32.m`), as the framework's DXMT patch does for win64.
 5. Step 4 below (`D3DReflect`, `D3DCompile`) is unchanged: the game imports D3DCompiler itself.

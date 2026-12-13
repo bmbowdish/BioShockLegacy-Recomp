@@ -1,0 +1,4 @@
+# Function starts known exactly, which the translator's discovery misses: "address size" per line (recomp_w32.py --funcs).
+# 0x111c3e18: a C initializer in the CRT's __xi table (0x117f475c), reached only through that table; one int3 after a
+# no-return call comes before it, which isn't enough for discovery's function-start test.
+111c3e18 8
