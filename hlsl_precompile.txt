@@ -1,0 +1,9 @@
+# The game's D3DCompile calls, compiled when the app is built (framework win32.mk HLSL_PRECOMPILE): one per line,
+# "<source address> <size> <entry> <profile> <flags> <effect flags> [NAME=VALUE ...]", as RT_HLSL_RECORD writes them.
+# The source is read from orig.exe at that address.
+0x11ab5b50 1302 VSMain vs_4_0 0x1000 0x0
+0x11ab5b50 1302 PSMain ps_4_0 0x1000 0x0
+0x11ab61a0 1709 VSMainColorFill vs_4_0 0x1000 0x0
+0x11ab61a0 1709 PSMainColorFill ps_4_0 0x1000 0x0
+0x11ab61a0 1709 VSMainBitmapFill vs_4_0 0x1000 0x0
+0x11ab61a0 1709 PSMainBitmapFill ps_4_0 0x1000 0x0

@@ -359,6 +359,22 @@ Test runs (20 seconds each, capped):
     `-[CAMetalLayer nextDrawable]`, with the Mac's screen locked at the time; that is expected without a live
     display. Next: a run with the screen unlocked, to see whether it renders (`RT_SHOT_AT` also needs Screen
     Recording permission for the app).
+17. **No Wine d3dcompiler**: the framework answers `D3DCompile`, `D3DPreprocess` and `D3DReflect` itself
+    (`win32/runtime/d3dcompiler32.c`, `HLSL_COMPILER = vkd3d`), on native vkd3d-shader. Reflection reads the
+    shader's RDEF chunk and gets the signatures from vkd3d, with d3dcompiler_43's (June 2010) structure layouts; the
+    STAT instruction counts are left 0, and methods the game doesn't call log once if one ever is. The game's six
+    built-in shaders are compiled when the app is built (`hlsl_precompile.txt`, made with `RT_HLSL_RECORD`;
+    `tools/hlsl_precompile.c` reads each source from `orig.exe`) into `Resources/hlsl_cache.bin`, so nothing compiles
+    while the game runs (`RT_HLSL_TRACE=1` shows "compiled at build time"). Wine's `msvcp140.dll` is the only Wine
+    code left. A 30-second run: no crash, 17 reflections, no unimplemented method called. `win32.mk` now links only
+    the modules `MODULES` names (a dropped module's `modgen/` folder used to be linked as dead code).
+18. **The setup is make targets now**: `make vkd3d` (framework `win32/vkd3d.mk`: downloads vkd3d 1.19, checks
+    its SHA-256, builds only libvkd3d-shader with Homebrew's Bison, stages it with its licence and a
+    THIRD_PARTY.txt), `make dxmt-win32` (framework `dxmt/dxmt-win32.mk`: the Wine toolchain, the patches, the cross
+    build) and the project's `make modules` (builds `dxmt-win32`, links the six DLLs into `MODULE_DIR`).
+    `make package` builds vkd3d itself. Each was tested in an empty build folder: vkd3d in 15 s, DXMT's 104 steps
+    in 20 s (DLLs identical to the hand-built ones apart from their PE timestamps). The Wine
+    toolchain's SHA-256 was pinned afterwards (the download matched the unpacked toolchain file for file).
 
 ### The steps for the chosen design (replacing steps 1–3 below)
 1. **Build DXMT's 32-bit Windows DLLs** (framework, `dxmt/dxmt.mk`): a `dxmt-win32` target with
