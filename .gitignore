@@ -7,6 +7,8 @@ modgen/
 orig.exe
 orig_*.dll
 orig.bin
+# a copy of the Windows game (BioShock Remastered from Steam): never commit it
+game-windows/
 .venv/
 compile_commands.json
 # local build helpers and logs

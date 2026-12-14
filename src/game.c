@@ -2,11 +2,14 @@
 //
 // usage: BioShockLegacy [game folder | BioshockHD.exe] [--image orig.exe]
 //   game folder: the folder with BioshockHD.exe (or BioshockHD.exe in it, as Steam passes it through NightSight Recomp). Default:
-//                BIOSHOCKLEGACY_GAME_DIR, else the Steam library's steamapps/common/BioShock Remastered
+//                BIOSHOCKLEGACY_GAME_DIR, else the project's copy of the Windows game (game-windows/BioShock
+//                Remastered/Build/Final, when this binary was built in the project), else the Steam library's
+//                steamapps/common/BioShock Remastered
 //   --image:     the executable to load; by default orig.exe in the app's Resources or next to this binary
 #include "rt32.h"
 #include <strings.h>
 #include <sys/stat.h>
+#include <mach-o/dyld.h>
 #include <unistd.h>
 
 void rt_init(const char *image_path);
@@ -38,10 +41,32 @@ static void take_game_dir_argument(const char *argument) {
         snprintf(rt_game_dir, sizeof rt_game_dir, "%s", dir);
 }
 
+// The project's copy of the Windows game, kept because Steam's folder may hold the Mac version: game-windows/ in the
+// project, found from this binary (build/BioShockLegacy, or build/BioShockLegacy.app/Contents/MacOS/BioShockLegacy)
+static void find_project_copy(void) {
+    char binary[1024];
+    uint32_t size = sizeof binary;
+    if (_NSGetExecutablePath(binary, &size))
+        return;
+    char *slash = strrchr(binary, '/');
+    if (!slash)
+        return;
+    *slash = 0;   // the binary's folder
+    const char *up[] = { "..", "../../../.." };   // from build/, or from the app's Contents/MacOS
+    for (int k = 0; k < 2 && !rt_game_dir[0]; k++) {
+        char dir[1200];
+        snprintf(dir, sizeof dir, "%s/%s/game-windows/BioShock Remastered/Build/Final", binary, up[k]);
+        if (is_game_dir(dir))
+            snprintf(rt_game_dir, sizeof rt_game_dir, "%s", dir);
+    }
+}
+
 static void find_game_dir(const char *home) {
     const char *from_environment = getenv("BIOSHOCKLEGACY_GAME_DIR");
     if (!rt_game_dir[0] && from_environment)
         snprintf(rt_game_dir, sizeof rt_game_dir, "%s", from_environment);
+    if (!rt_game_dir[0])
+        find_project_copy();
     if (!rt_game_dir[0])
         snprintf(rt_game_dir, sizeof rt_game_dir, "%s/Library/Application Support/Steam/steamapps/common/%s", home,
                  "BioShock Remastered");
@@ -88,8 +113,10 @@ int main(int argc, char **argv) {
         // RT_F2_CS_DEBUG_INFO: Wine's msvcp140 (translated with the game) writes the names of its _Lockit sections
         // into their DebugInfo; RT_F2_FOLDERS_ABOVE_EXIST: it makes Documents\BioshockHD\Bioshock one folder at a
         // time from C:\Users, and stops at the first that fails for a reason other than already existing;
-        // RT_F2_OWN_PROCESS_ID: DXMT's CreateSwapChain refuses a window it thinks another process owns
-        .features2 = RT_F2_CS_DEBUG_INFO | RT_F2_FOLDERS_ABOVE_EXIST | RT_F2_OWN_PROCESS_ID,
+        // RT_F2_OWN_PROCESS_ID: DXMT's CreateSwapChain refuses a window it thinks another process owns;
+        // RT_F2_NO_FOLDER_OPEN: an intro movie with no localized version opens its folder, and only falls back to the
+        // plain movie when that fails
+        .features2 = RT_F2_CS_DEBUG_INFO | RT_F2_FOLDERS_ABOVE_EXIST | RT_F2_OWN_PROCESS_ID | RT_F2_NO_FOLDER_OPEN,
     };
     snprintf(rt_cmdline, sizeof rt_cmdline, "\"%s\\%s\"", rt_game.win_dir, rt_game.exe);
     if (chdir(rt_game_dir)) {

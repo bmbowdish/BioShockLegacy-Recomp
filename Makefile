@@ -46,15 +46,20 @@ CXX_EH = 1
 # MinGW-built DLLs can hoist a switch's bound check above the prologue: first needed for Wine's wined3d (no longer
 # translated), kept on for the other MinGW DLLs (msvcp140, DXMT's) until a build without it shows they don't need it
 TABLE_MEMORY_BOUNDS = 1
+# Bink 2 (the menu's background movie) checks for CPUID by flipping EFLAGS' ID bit: without it, it finds no SSE2 and
+# decodes nothing
+EFLAGS_ID = 1
 include $(FW)/win32/win32.mk
 
 build: boot
 package: app
 .PHONY: build package
 
-# The game's folder with its DLLs (Build/Final): BIOSHOCKLEGACY_GAME_DIR, as the game takes it, else Steam's library.
-# Quoted wherever it's used: Steam's folder names have spaces.
-GAME_DLL_DIR ?= $(or $(BIOSHOCKLEGACY_GAME_DIR),$(HOME)/Library/Application Support/Steam/steamapps/common/BioShock Remastered/Build/Final)
+# The game's folder with its DLLs (Build/Final): BIOSHOCKLEGACY_GAME_DIR, as the game takes it, else a copy of the
+# Windows game in game-windows/ (git ignores it), else Steam's library. Quoted wherever it's used: the folder names
+# have spaces.
+GAME_COPY     = $(CURDIR)/game-windows/BioShock Remastered/Build/Final
+GAME_DLL_DIR ?= $(or $(BIOSHOCKLEGACY_GAME_DIR),$(if $(wildcard $(subst $(space),\$(space),$(GAME_COPY))/bink2w32.dll),$(GAME_COPY)),$(HOME)/Library/Application Support/Steam/steamapps/common/BioShock Remastered/Build/Final)
 modules: dxmt-win32
 	@for d in fmodex.dll bink2w32.dll; do test -f "$(GAME_DLL_DIR)/$$d" || \
 	    { echo "error: no $$d in $(GAME_DLL_DIR): set BIOSHOCKLEGACY_GAME_DIR to the game's Build/Final folder" >&2; exit 1; }; done
