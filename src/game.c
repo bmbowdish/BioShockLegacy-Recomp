@@ -187,8 +187,10 @@ int main(int argc, char **argv) {
         // RT_F_SYSTEM_DLL_HANDLES: the CRT's thread-safe statics setup fast-fails unless GetModuleHandleW(L"kernel32.dll")
         // gives a handle; RT_F_CXX_EH: it throws C++ exceptions during startup (CXX_EH = 1 in the Makefile)
         // RT_F_NO_DEACTIVATE: the game pauses (movies, menus, play) whenever it is told it lost focus, and a launch
-        // that leaves another app in front froze it on the first intro; on the Mac it keeps running in the background
-        .features = RT_F_SYSTEM_DLL_HANDLES | RT_F_CXX_EH | RT_F_NO_DEACTIVATE,
+        // that leaves another app in front froze it on the first intro; on the Mac it keeps running in the background;
+        // RT_F_MOUSE_GRAB: it hides the cursor and draws its own (ClipCursor keeps the real one in its window on
+        // Windows): the hidden cursor stays put, so the mouse can't wander onto another display
+        .features = RT_F_SYSTEM_DLL_HANDLES | RT_F_CXX_EH | RT_F_NO_DEACTIVATE | RT_F_MOUSE_GRAB,
         // RT_F2_CS_DEBUG_INFO: Wine's msvcp140 (translated with the game) writes the names of its _Lockit sections
         // into their DebugInfo; RT_F2_FOLDERS_ABOVE_EXIST: it makes Documents\BioshockHD\Bioshock one folder at a
         // time from C:\Users, and stops at the first that fails for a reason other than already existing;
@@ -198,9 +200,11 @@ int main(int argc, char **argv) {
         // and on the Mac they took the focus from the game (which then pauses) when it went fullscreen;
         // RT_F2_DSOUND_ENUMERATE: FMOD (all the game's sound but the movies') finds no DirectSound device without it;
         // RT_F2_SYSTEM_DLL_FILES: FMOD takes a missing d3d9.dll for DirectX 8 and then fails to start with the
-        // game's surround speaker setting
+        // game's surround speaker setting; RT_F2_DXMT_FULLSCREEN: its fullscreen setting gives a macOS fullscreen
+        // window, not a window the size of the screen
         .features2 = RT_F2_CS_DEBUG_INFO | RT_F2_FOLDERS_ABOVE_EXIST | RT_F2_OWN_PROCESS_ID | RT_F2_NO_FOLDER_OPEN |
-                     RT_F2_HIDDEN_WINDOWS | RT_F2_DSOUND_ENUMERATE | RT_F2_SYSTEM_DLL_FILES,
+                     RT_F2_HIDDEN_WINDOWS | RT_F2_DSOUND_ENUMERATE | RT_F2_SYSTEM_DLL_FILES |
+                     RT_F2_DXMT_FULLSCREEN,
     };
     snprintf(rt_cmdline, sizeof rt_cmdline, "\"%s\\%s\"", rt_game.win_dir, rt_game.exe);
     if (chdir(rt_game_dir)) {
