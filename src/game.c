@@ -186,7 +186,9 @@ int main(int argc, char **argv) {
         .steam_app_id = 409710,
         // RT_F_SYSTEM_DLL_HANDLES: the CRT's thread-safe statics setup fast-fails unless GetModuleHandleW(L"kernel32.dll")
         // gives a handle; RT_F_CXX_EH: it throws C++ exceptions during startup (CXX_EH = 1 in the Makefile)
-        .features = RT_F_SYSTEM_DLL_HANDLES | RT_F_CXX_EH,
+        // RT_F_NO_DEACTIVATE: the game pauses (movies, menus, play) whenever it is told it lost focus, and a launch
+        // that leaves another app in front froze it on the first intro; on the Mac it keeps running in the background
+        .features = RT_F_SYSTEM_DLL_HANDLES | RT_F_CXX_EH | RT_F_NO_DEACTIVATE,
         // RT_F2_CS_DEBUG_INFO: Wine's msvcp140 (translated with the game) writes the names of its _Lockit sections
         // into their DebugInfo; RT_F2_FOLDERS_ABOVE_EXIST: it makes Documents\BioshockHD\Bioshock one folder at a
         // time from C:\Users, and stops at the first that fails for a reason other than already existing;
