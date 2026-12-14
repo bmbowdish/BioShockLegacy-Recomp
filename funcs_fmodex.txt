@@ -1,0 +1,38 @@
+# Function starts in fmodex.dll (loaded at 0x6d000000) that the translator's discovery misses: "address size" per line.
+# 0x6d0d08f6: the CRT's _threadstartex, the start routine _beginthreadex hands CreateThread (pushed as an immediate,
+# after an int3 that follows a no-return call); FMOD's mixer thread starts there. 0x6d0d08b5: _callthreadstartex, which
+# only it calls.
+6d0d08b5 0x41
+6d0d08f6 0x65
+
+# FMOD's CRT memcpy/memmove (two copies, 0x6d0cdb.. and 0x6d0cee..) jumps through tables indexed by a masked or
+# negated count, without a bound check, so the translator leaves them as plain indirect jumps: every case block they
+# reach is listed as a function of its own (each ends in ret or another such jump).
+6d0cdbd4 0x29
+6d0cdc00 0x23
+6d0cdc24 0x1d
+6d0cdcc0 0x7
+6d0cdcc8 0xb
+6d0cdcd4 0x11
+6d0cdce8 0x17
+6d0cdd60 0x21
+6d0cdd84 0x27
+6d0cddac 0x31
+6d0cde5c 0x7
+6d0cde64 0xd
+6d0cde74 0x13
+6d0cde88 0x19
+6d0cee74 0x29
+6d0ceea0 0x23
+6d0ceec4 0x1d
+6d0cef60 0x7
+6d0cef68 0xb
+6d0cef74 0x11
+6d0cef88 0x17
+6d0cf000 0x21
+6d0cf024 0x27
+6d0cf04c 0x31
+6d0cf0fc 0x7
+6d0cf104 0xd
+6d0cf114 0x13
+6d0cf128 0x19

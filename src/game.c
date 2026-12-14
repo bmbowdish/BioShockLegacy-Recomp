@@ -16,6 +16,83 @@ void rt_init(const char *image_path);
 void rt_run(void);
 extern char rt_cmdline[1024];
 
+// ---- Space skips a cutscene ----
+// The game has no skip for its movies. It plays one by calling bink2w32's BinkNextFrame and BinkDoFrame until the
+// frame number reaches the frame count (the Bink struct's dwords at +0xc and +8; 0x10f17098), then ends it. The
+// exe's BinkOpen and BinkNextFrame imports go through the functions below: when space goes down during a cutscene,
+// BinkGoto takes the movie to its last frame and the game ends it as if it had played through. Only the movies the
+// game plays once, full screen, are cutscenes: the backgrounds of menus and screens (where space selects) are not.
+uint32_t rt_host_fn(gfn function, const char *name);   // rt32.c
+const RtModule *rt_module_find(const char *name);
+uint32_t rt_module_export(const RtModule *m, const char *name, uint32_t ord);
+extern uint8_t rt_keys[256];   // user32.c: keys down, by virtual-key code
+enum { IAT_BINK_OPEN = 0x117d2d0c, IAT_BINK_NEXT_FRAME = 0x117d2d10, VK_SPACE = 0x20, CUTSCENES_MAX = 16 };
+static uint32_t bink_open, bink_next_frame, bink_goto;   // the bink2w32 functions
+static uint32_t cutscenes[CUTSCENES_MAX];                 // Bink handles of the cutscenes open
+static int space_was_down;
+
+static int is_cutscene(const char *path) {
+    static const char *prefixes[] = {"Intro_", "2KG_logo", "PlaneSequence", "WouldYouKindly", "Harvest",
+                                     "SavedGatherers", 0};
+    const char *name = strrchr(path, '\\');
+    name = name ? name + 1 : path;
+    for (int i = 0; prefixes[i]; i++)
+        if (!strncasecmp(name, prefixes[i], strlen(prefixes[i])))
+            return 1;
+    return 0;
+}
+static void remember(uint32_t bink, int cutscene) {   // a handle may be reused by a later movie
+    for (int i = 0; i < CUTSCENES_MAX; i++)
+        if (cutscenes[i] == bink)
+            cutscenes[i] = 0;
+    for (int i = 0; cutscene && i < CUTSCENES_MAX; i++)
+        if (!cutscenes[i]) {
+            cutscenes[i] = bink;
+            break;
+        }
+}
+static int cutscene_open(uint32_t bink) {
+    for (int i = 0; bink && i < CUTSCENES_MAX; i++)
+        if (cutscenes[i] == bink)
+            return 1;
+    return 0;
+}
+// HBINK __stdcall BinkOpen(const char *name, uint32_t flags)
+static void skippable_bink_open(CPU *c) {
+    uint32_t args[2] = {ARG(0), ARG(1)};
+    uint32_t bink = guest_call(c, bink_open, 2, args);
+    if (bink)
+        remember(bink, args[0] && is_cutscene(STR(0)));
+    c->eax = bink;
+    c->esp += 8;
+}
+// void __stdcall BinkNextFrame(HBINK bink)
+static void skippable_bink_next_frame(CPU *c) {
+    uint32_t bink = ARG(0);
+    int down = rt_keys[VK_SPACE] != 0, pressed = down && !space_was_down;
+    space_was_down = down;
+    if (pressed && cutscene_open(bink)) {
+        uint32_t args[3] = {bink, rd32(bink + 8), 0};   // BinkGoto(bink, last frame, 0)
+        guest_call(c, bink_goto, 3, args);
+    } else {
+        uint32_t args[1] = {bink};
+        guest_call(c, bink_next_frame, 1, args);
+    }
+    c->esp += 4;
+}
+static void hook_movies(void) {
+    const RtModule *bink = rt_module_find("bink2w32.dll");
+    bink_goto = bink ? rt_module_export(bink, "_BinkGoto@12", 0) : 0;
+    bink_open = rd32(IAT_BINK_OPEN);
+    bink_next_frame = rd32(IAT_BINK_NEXT_FRAME);
+    if (!bink_goto || !bink_open || !bink_next_frame) {
+        rt_log("[game] no movie skipping: bink2w32's BinkGoto, BinkOpen or BinkNextFrame not found");
+        return;
+    }
+    wr32(IAT_BINK_OPEN, rt_host_fn(skippable_bink_open, "BinkOpen (cutscene skipping)"));
+    wr32(IAT_BINK_NEXT_FRAME, rt_host_fn(skippable_bink_next_frame, "BinkNextFrame (cutscene skipping)"));
+}
+
 static int is_file(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
@@ -115,8 +192,13 @@ int main(int argc, char **argv) {
         // time from C:\Users, and stops at the first that fails for a reason other than already existing;
         // RT_F2_OWN_PROCESS_ID: DXMT's CreateSwapChain refuses a window it thinks another process owns;
         // RT_F2_NO_FOLDER_OPEN: an intro movie with no localized version opens its folder, and only falls back to the
-        // plain movie when that fails
-        .features2 = RT_F2_CS_DEBUG_INFO | RT_F2_FOLDERS_ABOVE_EXIST | RT_F2_OWN_PROCESS_ID | RT_F2_NO_FOLDER_OPEN,
+        // plain movie when that fails; RT_F2_HIDDEN_WINDOWS: its two Unreal log windows are never shown on Windows,
+        // and on the Mac they took the focus from the game (which then pauses) when it went fullscreen;
+        // RT_F2_DSOUND_ENUMERATE: FMOD (all the game's sound but the movies') finds no DirectSound device without it;
+        // RT_F2_SYSTEM_DLL_FILES: FMOD takes a missing d3d9.dll for DirectX 8 and then fails to start with the
+        // game's surround speaker setting
+        .features2 = RT_F2_CS_DEBUG_INFO | RT_F2_FOLDERS_ABOVE_EXIST | RT_F2_OWN_PROCESS_ID | RT_F2_NO_FOLDER_OPEN |
+                     RT_F2_HIDDEN_WINDOWS | RT_F2_DSOUND_ENUMERATE | RT_F2_SYSTEM_DLL_FILES,
     };
     snprintf(rt_cmdline, sizeof rt_cmdline, "\"%s\\%s\"", rt_game.win_dir, rt_game.exe);
     if (chdir(rt_game_dir)) {
@@ -124,6 +206,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     rt_init(image);
+    hook_movies();
     rt_run();
     return 0;
 }
