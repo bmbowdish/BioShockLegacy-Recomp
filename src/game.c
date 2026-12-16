@@ -7,6 +7,7 @@
 //                steamapps/common/BioShock Remastered
 //   --image:     the executable to load; by default orig.exe in the app's Resources or next to this binary
 #include "rt32.h"
+#include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <mach-o/dyld.h>
@@ -138,6 +139,23 @@ static void find_project_copy(void) {
     }
 }
 
+// ---- Faster texture streaming ----
+// The game streams textures like the consoles it came from: its streaming manager asks for the 5 best textures, then
+// sleeps 100 ms, and its file thread sleeps 100 ms whenever its queue is empty (patches.txt). A Mac's SSD and memory
+// do far more: more textures a pass and short sleeps make a view sharpen much sooner. BIOSHOCK_STREAMING=original
+// restores the game's own numbers, to compare.
+uint32_t streaming_textures_per_pass = 32;
+uint32_t streaming_manager_sleep_ms = 16;
+uint32_t streaming_file_idle_sleep_ms = 2;
+static void choose_streaming(void) {
+    const char *choice = getenv("BIOSHOCK_STREAMING");
+    if (!choice || strcmp(choice, "original"))
+        return;
+    streaming_textures_per_pass = 5;
+    streaming_manager_sleep_ms = 100;
+    streaming_file_idle_sleep_ms = 100;
+}
+
 static void find_game_dir(const char *home) {
     const char *from_environment = getenv("BIOSHOCKLEGACY_GAME_DIR");
     if (!rt_game_dir[0] && from_environment)
@@ -213,6 +231,7 @@ int main(int argc, char **argv) {
     }
     rt_init(image);
     hook_movies();
+    choose_streaming();
     rt_run();
     return 0;
 }

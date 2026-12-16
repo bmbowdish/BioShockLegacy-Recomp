@@ -1,3 +1,14 @@
 # Guest instructions replaced: "address C code" per line, or "address @call N_name" to call a native function
 # (defined in src/) in place of the instruction.
 # Example: 401234 @call N_my_hook
+
+# ---- Faster texture streaming (src/game.c: streaming_*) ----
+# The content streaming manager's thread (FContentStreamingManager, 0x10e97410) asks for the 5 best textures to stream,
+# requests them, then sleeps 100 ms; the file streaming thread (FFileStreamingThread, 0x11013590) sleeps 100 ms whenever
+# its queue is empty. At most ~50 textures a second, each waiting up to 200 ms before its first byte is read: the
+# textures of a view pop in long after it appears. The numbers come from src/game.c.
+10e974c5 { extern uint32_t streaming_textures_per_pass; PUSHL(streaming_textures_per_pass); }
+10e97642 { extern uint32_t streaming_manager_sleep_ms; PUSHL(streaming_manager_sleep_ms); }
+10e976a3 { extern uint32_t streaming_manager_sleep_ms; PUSHL(streaming_manager_sleep_ms); }
+11013806 { extern uint32_t streaming_file_idle_sleep_ms; PUSHL(streaming_file_idle_sleep_ms); }
+11013857 { extern uint32_t streaming_file_idle_sleep_ms; PUSHL(streaming_file_idle_sleep_ms); }
