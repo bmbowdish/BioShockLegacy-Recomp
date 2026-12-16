@@ -1,4 +1,4 @@
 [submodule "framework"]
 	path = framework
-	url = https://github.com/NightSightProductions/Recomp-Framework.git
-	branch = main
+	url = https://github.com/bmbowdish/Recomp-Framework.git
+	branch = win32-startup-modules-from-resources
